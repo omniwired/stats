@@ -119,6 +119,15 @@ private func drawToolTip(_ frame: NSRect, _ point: CGPoint, _ size: CGSize, valu
     }
 }
 
+public struct MovingAverageConfig {
+    public let window: Int
+    public let color: NSColor
+    public init(window: Int, color: NSColor) {
+        self.window = window
+        self.color = color
+    }
+}
+
 public class LineChartView: NSView {
     public var id: String = UUID().uuidString
     
@@ -135,6 +144,8 @@ public class LineChartView: NSView {
     public var toolTipFunc: ((DoubleValue) -> String)?
     public var isTooltipEnabled: Bool = true
     public var showGrid: Bool = false
+    public var movingAverageWindow: Int = 0
+    public var movingAverageWindows: [MovingAverageConfig] = []
 
     private var scale: Scale
     private var fixedScale: Double
@@ -292,6 +303,36 @@ public class LineChartView: NSView {
             } else {
                 gradientColor.set()
                 path.fill()
+            }
+
+            var maConfigs = movingAverageWindows
+            if maConfigs.isEmpty && movingAverageWindow > 0 {
+                let maColor = lineColor.blended(withFraction: 0.3, of: .white) ?? lineColor
+                maConfigs = [MovingAverageConfig(window: movingAverageWindow, color: maColor)]
+            }
+            for (idx, maConfig) in maConfigs.enumerated() {
+                guard linePoints.count > maConfig.window else { continue }
+                var maPoints: [CGPoint] = []
+                for i in 0..<linePoints.count {
+                    let start = max(0, i - maConfig.window + 1)
+                    let slice = linePoints[start...i]
+                    let avgY = slice.map(\.y).reduce(0, +) / CGFloat(slice.count)
+                    maPoints.append(CGPoint(x: linePoints[i].x, y: avgY))
+                }
+                let maPath = smoothPath(from: maPoints)
+                let maColor = maConfig.color
+                let lineWidthMultiplier: CGFloat = CGFloat(maConfigs.count - idx + 1)
+
+                context.saveGState()
+                context.setShadow(offset: .zero, blur: 3.0, color: maColor.withAlphaComponent(isDarkMode ? 0.5 : 0.3).cgColor)
+                maColor.withAlphaComponent(0.9).set()
+                maPath.lineWidth = offset * (lineWidthMultiplier + 1)
+                maPath.stroke()
+                context.restoreGState()
+
+                maColor.set()
+                maPath.lineWidth = offset * lineWidthMultiplier
+                maPath.stroke()
             }
         }
         
@@ -1052,6 +1093,104 @@ public class ColumnChartView: NSView {
             owner: self, userInfo: nil
         ))
         super.updateTrackingAreas()
+    }
+}
+
+public class ActivityRingsView: NSView {
+    public struct Ring {
+        public let value: Double
+        public let color: NSColor
+
+        public init(value: Double, color: NSColor) {
+            self.value = min(max(value, 0), 1)
+            self.color = color
+        }
+    }
+
+    private var rings: [Ring] = []
+    private var queue: DispatchQueue = DispatchQueue(label: "eu.exelban.Stats.charts.activityrings")
+
+    public override init(frame: NSRect) {
+        super.init(frame: frame)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func draw(_ rect: CGRect) {
+        var rings: [Ring] = []
+        self.queue.sync {
+            rings = self.rings
+        }
+        guard !rings.isEmpty, let context = NSGraphicsContext.current?.cgContext else { return }
+        context.setShouldAntialias(true)
+
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let ringWidth: CGFloat = 6
+        let gap: CGFloat = 3
+        let maxRadius = min(bounds.width, bounds.height) / 2 - 2
+        let startAngle: CGFloat = .pi / 2
+
+        for (i, ring) in rings.enumerated() {
+            let radius = maxRadius - CGFloat(i) * (ringWidth + gap)
+            guard radius > 0 else { continue }
+
+            // Track
+            context.setLineWidth(ringWidth)
+            context.setLineCap(.round)
+            context.setStrokeColor(ring.color.withAlphaComponent(isDarkMode ? 0.15 : 0.12).cgColor)
+            context.addArc(center: center, radius: radius, startAngle: 0, endAngle: 2 * .pi, clockwise: false)
+            context.strokePath()
+
+            guard ring.value > 0.005 else { continue }
+
+            let endAngle = startAngle - CGFloat(ring.value) * 2 * .pi
+
+            // Glow pass
+            context.saveGState()
+            context.setShadow(offset: .zero, blur: 6.0, color: ring.color.withAlphaComponent(isDarkMode ? 0.6 : 0.35).cgColor)
+            context.setLineWidth(ringWidth)
+            context.setLineCap(.round)
+            context.setStrokeColor(ring.color.cgColor)
+            context.addArc(center: center, radius: radius, startAngle: startAngle, endAngle: endAngle, clockwise: true)
+            context.strokePath()
+            context.restoreGState()
+
+            // Crisp arc
+            context.setLineWidth(ringWidth)
+            context.setLineCap(.round)
+            context.setStrokeColor(ring.color.cgColor)
+            context.addArc(center: center, radius: radius, startAngle: startAngle, endAngle: endAngle, clockwise: true)
+            context.strokePath()
+
+            // Leading-edge bright dot
+            let dotRadius: CGFloat = ringWidth / 2
+            let dotCenter = CGPoint(
+                x: center.x + radius * cos(endAngle),
+                y: center.y + radius * sin(endAngle)
+            )
+            context.saveGState()
+            context.setShadow(offset: .zero, blur: 4.0, color: ring.color.withAlphaComponent(0.7).cgColor)
+            let brighter = ring.color.blended(withFraction: 0.3, of: .white) ?? ring.color
+            context.setFillColor(brighter.cgColor)
+            context.fillEllipse(in: CGRect(
+                x: dotCenter.x - dotRadius,
+                y: dotCenter.y - dotRadius,
+                width: dotRadius * 2,
+                height: dotRadius * 2
+            ))
+            context.restoreGState()
+        }
+    }
+
+    public func setRings(_ rings: [Ring]) {
+        self.queue.async(flags: .barrier) {
+            self.rings = rings
+        }
+        if self.window?.isVisible ?? false {
+            self.display()
+        }
     }
 }
 

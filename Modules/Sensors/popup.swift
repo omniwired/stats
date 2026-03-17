@@ -39,6 +39,19 @@ internal class Popup: PopupWrapper {
 
     private var sensors: [Sensor_p] = []
     private let orderTableView: SensorOrderListView = SensorOrderListView()
+
+    private var topChart: LineChartView?
+    private let topChartHeight: CGFloat = 90
+    private var topChartType: SensorType? {
+        get {
+            let raw = Store.shared.string(key: "Sensors_popup_topChart", defaultValue: "Energy")
+            if raw == "none" { return nil }
+            return SensorType(rawValue: raw)
+        }
+        set {
+            Store.shared.set(key: "Sensors_popup_topChart", value: newValue?.rawValue ?? "none")
+        }
+    }
     
     private var fanControlState: Bool {
         get { Store.shared.bool(key: "Sensors_fanControl", defaultValue: true) }
@@ -100,6 +113,34 @@ internal class Popup: PopupWrapper {
 
         self.subviews.forEach({ $0.removeFromSuperview() })
 
+        // Energy chart at the top, like RAM's usage history
+        let energySensors = sorted.filter{ $0.type == .energy && $0.popupState }
+        if !energySensors.isEmpty {
+            self.addArrangedSubview(separatorView(localizedString("Energy history"), width: self.frame.width))
+
+            let chartContainer = NSView(frame: NSRect(x: 0, y: 0, width: self.frame.width, height: self.energyChartHeight))
+            chartContainer.wantsLayer = true
+            chartContainer.layer?.backgroundColor = NSColor.lightGray.withAlphaComponent(0.1).cgColor
+            chartContainer.layer?.cornerRadius = 3
+
+            let chart = LineChartView(frame: NSRect(x: 1, y: 0, width: self.frame.width - 2, height: self.energyChartHeight), num: 600, scale: .linear)
+            chart.suffix = "Wh"
+            chart.movingAverageWindows = [
+                MovingAverageConfig(window: 20, color: NSColor(red: 0.39, green: 0.82, blue: 0.98, alpha: 1.0)),
+                MovingAverageConfig(window: 100, color: .systemOrange),
+                MovingAverageConfig(window: 600, color: .systemPink)
+            ]
+            chartContainer.addSubview(chart)
+            self.energyChart = chart
+
+            chartContainer.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                chartContainer.heightAnchor.constraint(equalToConstant: self.energyChartHeight),
+                chartContainer.widthAnchor.constraint(equalToConstant: self.frame.width)
+            ])
+            self.addArrangedSubview(chartContainer)
+        }
+
         let fans = sorted.filter({ $0.type == .fan && $0.popupState })
         if !fans.isEmpty {
             self.addArrangedSubview(self.fansSeparatorView())
@@ -151,6 +192,7 @@ internal class Popup: PopupWrapper {
                 self.addArrangedSubview(sensor)
                 self.list[s.key] = sensor
             }
+
         }
 
         self.sensors = values
@@ -162,6 +204,9 @@ internal class Popup: PopupWrapper {
             values.filter({ $0 is Sensor }).forEach { (s: Sensor_p) in
                 if let sensor = self.list[s.key] as? SensorView {
                     sensor.addHistoryPoint(s)
+                }
+                if s.type == .energy {
+                    self.energyChart?.addValue(s.localValue / 100)
                 }
             }
             
@@ -297,7 +342,28 @@ internal class SensorView: NSStackView {
         self.valueView = ValueSensorView(sensor, width: width, toggleable: toggleable, callback: { [weak self] in
             self?.open()
         })
-        self.chartView = ChartSensorView(width: width, suffix: sensor.unit)
+        let chartNum: Int
+        let chartHeight: CGFloat
+        let chartMAs: [MovingAverageConfig]
+        switch sensor.type {
+        case .energy:
+            chartNum = 600
+            chartHeight = 100
+            chartMAs = [
+                MovingAverageConfig(window: 20, color: NSColor(red: 0.39, green: 0.82, blue: 0.98, alpha: 1.0)),
+                MovingAverageConfig(window: 100, color: .systemOrange),
+                MovingAverageConfig(window: 600, color: .systemPink)
+            ]
+        case .power:
+            chartNum = 120
+            chartHeight = 60
+            chartMAs = [MovingAverageConfig(window: 12, color: NSColor.controlAccentColor.blended(withFraction: 0.3, of: .white) ?? .white)]
+        default:
+            chartNum = 120
+            chartHeight = 60
+            chartMAs = []
+        }
+        self.chartView = ChartSensorView(width: width, height: chartHeight, suffix: sensor.unit, num: chartNum, movingAverageWindows: chartMAs)
         
         self.addArrangedSubview(self.valueView)
         
@@ -409,18 +475,19 @@ internal class ValueSensorView: NSStackView {
 internal class ChartSensorView: NSStackView {
     private var chart: LineChartView? = nil
     
-    public init(width: CGFloat, suffix: String) {
-        super.init(frame: NSRect(x: 0, y: 0, width: width, height: 60))
-        
+    public init(width: CGFloat, height: CGFloat = 60, suffix: String, num: Int = 120, movingAverageWindows: [MovingAverageConfig] = []) {
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: height))
+
         self.wantsLayer = true
         self.layer?.backgroundColor = NSColor.lightGray.withAlphaComponent(0.1).cgColor
         self.orientation = .horizontal
         self.distribution = .fillProportionally
         self.spacing = 0
         self.layer?.cornerRadius = 3
-        
-        self.chart = LineChartView(frame: NSRect(x: 0, y: 0, width: self.frame.width, height: self.frame.height), num: 120, scale: .linear)
+
+        self.chart = LineChartView(frame: NSRect(x: 0, y: 0, width: self.frame.width, height: self.frame.height), num: num, scale: .linear)
         self.chart?.suffix = suffix
+        self.chart?.movingAverageWindows = movingAverageWindows
         
         if let view = self.chart {
             self.addArrangedSubview(view)

@@ -70,9 +70,13 @@ internal class Popup: PopupWrapper {
     
     private var lineChart: LineChartView? = nil
     private var columnChart: ColumnChartView? = nil
-    private var circle: PieChartView? = nil
-    private var temperatureCircle: HalfCircleGraphView? = nil
-    private var frequencyCircle: HalfCircleGraphView? = nil
+    private var stackedBar: StackedBarChartView? = nil
+    private var percentageField: NSTextField? = nil
+    private var infoField: NSTextField? = nil
+    private var maField: NSTextField? = nil
+    private var usageHistory: [Double] = []
+    private var lastTemperature: String? = nil
+    private var lastFrequency: String? = nil
     private var initialized: Bool = false
     private var initializedTemperature: Bool = false
     private var initializedFrequency: Bool = false
@@ -181,33 +185,62 @@ internal class Popup: PopupWrapper {
     private func initDashboard() -> NSView {
         let view: NSView = NSView(frame: NSRect(x: 0, y: 0, width: self.frame.width, height: self.dashboardHeight))
         view.heightAnchor.constraint(equalToConstant: view.bounds.height).isActive = true
-        
-        let usageSize = self.dashboardHeight-20
-        let usageX = (view.frame.width - usageSize)/2
-        
-        let usage = NSView(frame: NSRect(x: usageX, y: (view.frame.height - usageSize)/2, width: usageSize, height: usageSize))
-        let temperature = NSView(frame: NSRect(x: (usageX - 50)/2, y: (view.frame.height - 50)/2 - 3, width: 50, height: 50))
-        let frequency = NSView(frame: NSRect(x: (usageX+usageSize) + (usageX - 50)/2, y: 0, width: 50, height: self.dashboardHeight))
-        
-        self.circle = PieChartView(frame: NSRect(x: 0, y: 0, width: usage.frame.width, height: usage.frame.height), segments: [], drawValue: true)
-        self.circle!.toolTip = localizedString("CPU usage")
-        usage.addSubview(self.circle!)
-        
-        self.temperatureCircle = HalfCircleGraphView(frame: NSRect(x: 0, y: 0, width: temperature.frame.width, height: temperature.frame.height))
-        self.temperatureCircle!.toolTip = localizedString("CPU temperature")
-        (self.temperatureCircle! as NSView).isHidden = true
-        temperature.addSubview(self.temperatureCircle!)
-        
-        self.frequencyCircle = HalfCircleGraphView(frame: NSRect(x: 0, y: 0, width: frequency.frame.width, height: frequency.frame.height))
-        self.frequencyCircle!.toolTip = localizedString("CPU frequency")
-        (self.frequencyCircle! as NSView).isHidden = true
-        frequency.addSubview(self.frequencyCircle!)
-        
-        view.addSubview(temperature)
-        view.addSubview(usage)
-        view.addSubview(frequency)
-        
+        let m: CGFloat = 14
+        let w = view.frame.width - m * 2
+
+        let pctField = TextView(frame: NSRect(x: m, y: 54, width: w, height: 30))
+        pctField.font = NSFont.monospacedDigitSystemFont(ofSize: 26, weight: .semibold)
+        pctField.alignment = .center
+        pctField.stringValue = "0%"
+        pctField.toolTip = localizedString("CPU usage")
+        self.percentageField = pctField
+        view.addSubview(pctField)
+
+        let info = TextView(frame: NSRect(x: m, y: 38, width: w, height: 14))
+        info.font = NSFont.systemFont(ofSize: 10, weight: .regular)
+        info.alignment = .center
+        info.textColor = NSColor.secondaryLabelColor
+        self.infoField = info
+        view.addSubview(info)
+
+        let bar = StackedBarChartView(frame: NSRect(x: m, y: 22, width: w, height: 12))
+        bar.toolTip = localizedString("CPU usage")
+        self.stackedBar = bar
+        view.addSubview(bar)
+
+        let ma = TextView(frame: NSRect(x: m, y: 6, width: w, height: 12))
+        ma.font = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium)
+        ma.alignment = .center
+        ma.textColor = NSColor.tertiaryLabelColor
+        ma.stringValue = "1m: —    5m: —    30m: —"
+        self.maField = ma
+        view.addSubview(ma)
+
         return view
+    }
+
+    private func updateInfoField() {
+        var parts: [String] = []
+        if let t = self.lastTemperature { parts.append(t) }
+        if let f = self.lastFrequency { parts.append(f) }
+        self.infoField?.stringValue = parts.joined(separator: "  ·  ")
+    }
+
+    private func updateMovingAverages() {
+        let interval = Store.shared.int(key: "CPU_updateInterval", defaultValue: 2)
+        let samplesPerSec = max(1.0 / Double(max(interval, 1)), 0.5)
+        let s1m = Int(60.0 * samplesPerSec)
+        let s5m = Int(300.0 * samplesPerSec)
+        let s30m = Int(1800.0 * samplesPerSec)
+
+        func avg(last n: Int) -> String {
+            guard !self.usageHistory.isEmpty else { return "—" }
+            let slice = self.usageHistory.suffix(min(n, self.usageHistory.count))
+            let avg = slice.reduce(0, +) / Double(slice.count)
+            return "\(Int(avg * 100))%"
+        }
+
+        self.maField?.stringValue = "1m: \(avg(last: s1m))    5m: \(avg(last: s5m))    30m: \(avg(last: s30m))"
     }
     
     private func initChart() -> NSView {
@@ -371,14 +404,14 @@ internal class Popup: PopupWrapper {
                 self.userField?.stringValue = "\(Int(value.userLoad.rounded(toPlaces: 2) * 100))%"
                 self.idleField?.stringValue = "\(Int(value.idleLoad.rounded(toPlaces: 2) * 100))%"
                 
-                self.circle?.toolTip = "\(localizedString("CPU usage")): \(Int(value.totalUsage.rounded(toPlaces: 2) * 100))%"
-                self.circle?.setValue(value.totalUsage)
-                self.circle?.setSegments([
+                let total = value.totalUsage.isFinite ? value.totalUsage : 0
+                self.percentageField?.stringValue = "\(Int(total * 100))%"
+                self.stackedBar?.setSegments([
                     circle_segment(value: value.systemLoad, color: self.systemColor),
-                    circle_segment(value: value.userLoad, color: self.userColor)
+                    circle_segment(value: value.userLoad, color: self.userColor),
+                    circle_segment(value: value.idleLoad, color: self.idleColor.withAlphaComponent(0.3))
                 ])
-                self.circle?.setNonActiveSegmentColor(self.idleColor)
-                
+
                 if let field = self.eCoresField, let usage = value.usageECores {
                     field.stringValue = "\(Int(usage * 100))%"
                 }
@@ -401,21 +434,24 @@ internal class Popup: PopupWrapper {
                 self.initialized = true
             }
             self.lineChart?.addValue(value.totalUsage)
+
+            let usage = value.totalUsage.isFinite ? value.totalUsage : 0
+            self.usageHistory.append(usage)
+            let maxSamples = 1800
+            if self.usageHistory.count > maxSamples {
+                self.usageHistory.removeFirst(self.usageHistory.count - maxSamples)
+            }
+            self.updateMovingAverages()
         })
     }
-    
+
     public func temperatureCallback(_ value: Double?) {
         guard let value else { return }
-        
+
         DispatchQueue.main.async(execute: {
             if (self.window?.isVisible ?? false) || !self.initializedTemperature {
-                if let view = self.temperatureCircle, (view as NSView).isHidden {
-                    view.isHidden = false
-                }
-                
-                self.temperatureCircle?.toolTip = "\(localizedString("CPU temperature")): \(temperature(value))"
-                self.temperatureCircle?.setValue(value)
-                self.temperatureCircle?.setText(temperature(value))
+                self.lastTemperature = temperature(value)
+                self.updateInfoField()
                 self.initializedTemperature = true
             }
         })
@@ -430,24 +466,17 @@ internal class Popup: PopupWrapper {
                 self.recalculateHeight()
             }
             
-            if let view = self.frequencyCircle, (view as NSView).isHidden {
-                view.isHidden = false
-            }
-            
             if (self.window?.isVisible ?? false) || !self.initializedFrequency {
                 if value.value > self.maxFreq {
                     self.maxFreq = value.value
                 }
-                
+
                 self.coresFreqField?.stringValue = "\(Int(value.value)) MHz"
-                if let circle = self.frequencyCircle {
-                    circle.setValue((100*value.value)/self.maxFreq)
-                    circle.setText("\((value.value/1000).rounded(toPlaces: 2))")
-                    circle.toolTip = "\(localizedString("CPU frequency")): \(Int(value.value)) MHz - \(((100*value.value)/self.maxFreq).rounded(toPlaces: 2))%"
-                }
+                self.lastFrequency = "\((value.value/1000).rounded(toPlaces: 2)) GHz"
+                self.updateInfoField()
                 self.eCoresFreqField?.stringValue = "\(Int(value.eCore)) MHz"
                 self.pCoresFreqField?.stringValue = "\(Int(value.pCore)) MHz"
-                
+
                 self.initializedFrequency = true
             }
         })
