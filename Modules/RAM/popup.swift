@@ -36,8 +36,11 @@ internal class Popup: PopupWrapper {
     private var sliderView: NSView? = nil
     
     private var chart: LineChartView? = nil
-    private var circle: PieChartView? = nil
-    private var level: PressureView? = nil
+    private var stackedBar: StackedBarChartView? = nil
+    private var percentageField: NSTextField? = nil
+    private var subtitleField: NSTextField? = nil
+    private var pressureDot: NSView? = nil
+    private var pressureLabel: NSTextField? = nil
     private var initialized: Bool = false
     private var processesInitialized: Bool = false
     
@@ -134,25 +137,45 @@ internal class Popup: PopupWrapper {
     
     private func initDashboard() -> NSView {
         let view: NSView = NSView(frame: NSRect(x: 0, y: self.frame.height - self.dashboardHeight, width: self.frame.width, height: self.dashboardHeight))
-        
-        let container: NSView = NSView(frame: NSRect(x: 0, y: 10, width: view.frame.width, height: self.dashboardHeight-20))
-        self.circle = PieChartView(frame: NSRect(
-            x: (container.frame.width - container.frame.height)/2,
-            y: 0,
-            width: container.frame.height,
-            height: container.frame.height
-        ), segments: [], drawValue: true)
-        self.circle!.toolTip = localizedString("Memory usage")
-        container.addSubview(self.circle!)
-        
-        let centralWidth: CGFloat = self.dashboardHeight-20
-        let sideWidth: CGFloat = (view.frame.width - centralWidth - (Constants.Popup.margins*2))/2
-        self.level = PressureView(frame: NSRect(x: (sideWidth - 60)/2, y: 10, width: 60, height: 50))
-        self.level!.toolTip = localizedString("Memory pressure")
-        
-        view.addSubview(self.level!)
-        view.addSubview(container)
-        
+        let m: CGFloat = 14
+        let w = view.frame.width - m * 2
+
+        let pctField = TextView(frame: NSRect(x: m, y: 50, width: w, height: 32))
+        pctField.font = NSFont.monospacedDigitSystemFont(ofSize: 26, weight: .semibold)
+        pctField.alignment = .center
+        pctField.stringValue = "0%"
+        pctField.toolTip = localizedString("Memory usage")
+        self.percentageField = pctField
+        view.addSubview(pctField)
+
+        let subField = TextView(frame: NSRect(x: m, y: 34, width: w - 70, height: 14))
+        subField.font = NSFont.systemFont(ofSize: 10, weight: .regular)
+        subField.alignment = .center
+        subField.textColor = NSColor.secondaryLabelColor
+        self.subtitleField = subField
+        view.addSubview(subField)
+
+        let dotSize: CGFloat = 6
+        let dot = NSView(frame: NSRect(x: view.frame.width - m - 52, y: 38, width: dotSize, height: dotSize))
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = dotSize / 2
+        dot.layer?.backgroundColor = NSColor.systemGreen.cgColor
+        self.pressureDot = dot
+        dot.toolTip = localizedString("Memory pressure")
+        view.addSubview(dot)
+
+        let pLabel = TextView(frame: NSRect(x: view.frame.width - m - 44, y: 34, width: 44, height: 14))
+        pLabel.font = NSFont.systemFont(ofSize: 9, weight: .medium)
+        pLabel.textColor = NSColor.secondaryLabelColor
+        pLabel.stringValue = "Normal"
+        self.pressureLabel = pLabel
+        view.addSubview(pLabel)
+
+        let bar = StackedBarChartView(frame: NSRect(x: m, y: 10, width: w, height: 14))
+        bar.toolTip = localizedString("Memory usage")
+        self.stackedBar = bar
+        view.addSubview(bar)
+
         return view
     }
     
@@ -246,16 +269,36 @@ internal class Popup: PopupWrapper {
                 self.usedField?.stringValue = Units(bytes: Int64(value.used)).getReadableMemory(style: .memory)
                 self.freeField?.stringValue = Units(bytes: Int64(value.free)).getReadableMemory(style: .memory)
                 
-                self.circle?.toolTip = "\(localizedString("Memory usage")): \(Int(value.usage*100))%"
-                self.circle?.setValue(value.usage)
-                self.circle?.setSegments([
+                self.percentageField?.stringValue = "\(Int(value.usage * 100))%"
+                self.percentageField?.toolTip = "\(localizedString("Memory usage")): \(Int(value.usage*100))%"
+
+                let used = Units(bytes: Int64(value.used)).getReadableMemory(style: .memory)
+                let total = Units(bytes: Int64(value.total)).getReadableMemory(style: .memory)
+                self.subtitleField?.stringValue = "\(used) of \(total)"
+
+                self.stackedBar?.setSegments([
                     circle_segment(value: value.app/value.total, color: self.appColor),
                     circle_segment(value: value.wired/value.total, color: self.wiredColor),
-                    circle_segment(value: value.compressed/value.total, color: self.compressedColor)
+                    circle_segment(value: value.compressed/value.total, color: self.compressedColor),
+                    circle_segment(value: value.free/value.total, color: self.freeColor.withAlphaComponent(0.5))
                 ])
-                self.circle?.setNonActiveSegmentColor(self.freeColor)
-                self.level?.setValue(value.pressure)
-                self.level?.toolTip = "\(localizedString("Memory pressure")): \(value.pressure.value.rawValue)"
+
+                let pressureColor: NSColor
+                let pressureText: String
+                switch value.pressure.value {
+                case .normal:
+                    pressureColor = .systemGreen
+                    pressureText = "Normal"
+                case .warning:
+                    pressureColor = .systemYellow
+                    pressureText = "Warning"
+                case .critical:
+                    pressureColor = .systemRed
+                    pressureText = "Critical"
+                }
+                self.pressureDot?.layer?.backgroundColor = pressureColor.cgColor
+                self.pressureLabel?.stringValue = pressureText
+                self.pressureDot?.toolTip = "\(localizedString("Memory pressure")): \(pressureText)"
                 
                 self.initialized = true
             }

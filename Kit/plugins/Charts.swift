@@ -134,7 +134,8 @@ public class LineChartView: NSView {
     public var suffix: String
     public var toolTipFunc: ((DoubleValue) -> String)?
     public var isTooltipEnabled: Bool = true
-    
+    public var showGrid: Bool = false
+
     private var scale: Scale
     private var fixedScale: Double
     private var zeroValue: Double
@@ -197,6 +198,7 @@ public class LineChartView: NSView {
         let points = stop ? shadowPoints : originalPoints
         guard let context = NSGraphicsContext.current?.cgContext, !points.isEmpty else { return }
         context.setShouldAntialias(true)
+        context.interpolationQuality = .high
         let maxValue = points.compactMap { $0 }.max() ?? 0
         
         let lineColor: NSColor = color
@@ -204,16 +206,30 @@ public class LineChartView: NSView {
         if !transparent {
             gradientColor = color.withAlphaComponent(0.8)
         }
-        let gradient = NSGradient(colors: [
-            gradientColor.withAlphaComponent(0.5),
-            gradientColor.withAlphaComponent(1.0)
-        ])
+        let gradient = NSGradient(colorsAndLocations:
+            (gradientColor.withAlphaComponent(0.0), 0.0),
+            (gradientColor.withAlphaComponent(0.3), 0.4),
+            (gradientColor.withAlphaComponent(0.6), 1.0)
+        )
         
         let offset: CGFloat = 1 / (NSScreen.main?.backingScaleFactor ?? 1)
         let height: CGFloat = self.frame.height - offset
         let xRatio: CGFloat = self.frame.width / CGFloat(points.count-1)
         let zero: CGFloat = flipY ? self.frame.height : 0
-        
+
+        if showGrid {
+            NSColor.tertiaryLabelColor.withAlphaComponent(0.15).set()
+            for fraction in [0.25, 0.5, 0.75] as [CGFloat] {
+                let gridY = height * fraction
+                let gridPath = NSBezierPath()
+                gridPath.move(to: CGPoint(x: dirtyRect.origin.x, y: gridY))
+                gridPath.line(to: CGPoint(x: dirtyRect.origin.x + self.frame.width, y: gridY))
+                gridPath.setLineDash([2, 4], count: 2, phase: 0)
+                gridPath.lineWidth = offset
+                gridPath.stroke()
+            }
+        }
+
         var lines: [[CGPoint]] = []
         var line: [CGPoint] = []
         var list: [(value: DoubleValue, point: CGPoint)] = []
@@ -254,11 +270,15 @@ public class LineChartView: NSView {
                 continue
             }
             
-            path = NSBezierPath()
-            path.move(to: linePoints[0])
-            for i in 1..<linePoints.count {
-                path.line(to: linePoints[i])
-            }
+            path = smoothPath(from: linePoints)
+
+            context.saveGState()
+            context.setShadow(offset: .zero, blur: 4.0, color: lineColor.withAlphaComponent(isDarkMode ? 0.6 : 0.35).cgColor)
+            lineColor.set()
+            path.lineWidth = offset * 2
+            path.stroke()
+            context.restoreGState()
+
             lineColor.set()
             path.lineWidth = offset
             path.stroke()
@@ -344,6 +364,26 @@ public class LineChartView: NSView {
         }
     }
     
+    private func smoothPath(from points: [CGPoint]) -> NSBezierPath {
+        let path = NSBezierPath()
+        path.move(to: points[0])
+        guard points.count > 2 else {
+            for i in 1..<points.count { path.line(to: points[i]) }
+            return path
+        }
+        for i in 1..<points.count {
+            let p0 = points[max(i-2, 0)]
+            let p1 = points[i-1]
+            let p2 = points[i]
+            let p3 = points[min(i+1, points.count-1)]
+            let tension: CGFloat = 6.0
+            let cp1 = CGPoint(x: p1.x + (p2.x - p0.x) / tension, y: p1.y + (p2.y - p0.y) / tension)
+            let cp2 = CGPoint(x: p2.x - (p3.x - p1.x) / tension, y: p2.y - (p3.y - p1.y) / tension)
+            path.curve(to: p2, controlPoint1: cp1, controlPoint2: cp2)
+        }
+        return path
+    }
+
     public override func updateTrackingAreas() {
         self.trackingAreas.forEach({ self.removeTrackingArea($0) })
         self.addTrackingArea(NSTrackingArea(
@@ -358,7 +398,7 @@ public class LineChartView: NSView {
         ))
         super.updateTrackingAreas()
     }
-    
+
     public func addValue(_ value: DoubleValue) {
         self.queue.async(flags: .barrier) {
             guard !self.points.isEmpty else { return }
@@ -568,33 +608,54 @@ public class PieChartView: NSView {
             segments = self.segments
         }
         
-        let arcWidth: CGFloat = filled ? min(self.frame.width, self.frame.height) / 2 : 7
+        let arcWidth: CGFloat = filled ? min(self.frame.width, self.frame.height) / 2 : 10
         let fullCircle = 2 * CGFloat.pi
         let totalAmount = segments.reduce(0) { $0 + $1.value }
+        let isInactive: (circle_segment) -> Bool = { $0.color == nonActiveSegmentColor.withAlphaComponent(0.5) }
         if totalAmount < 1 {
             segments.append(circle_segment(value: Double(1-totalAmount), color: nonActiveSegmentColor.withAlphaComponent(0.5)))
         }
-        
+
         let centerPoint = CGPoint(x: self.frame.width/2, y: self.frame.height/2)
         let radius = (min(self.frame.width, self.frame.height) - arcWidth) / 2
-        
+
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         context.setShouldAntialias(true)
-        
+
         context.setLineWidth(arcWidth)
-        context.setLineCap(.butt)
-        
+        context.setLineCap(.round)
+
         let startAngle: CGFloat = CGFloat.pi/2
         var previousAngle = startAngle
-        
+
         for segment in segments.reversed() {
             let currentAngle: CGFloat = previousAngle + (CGFloat(segment.value) * fullCircle)
-            
+
+            if !isInactive(segment) {
+                context.saveGState()
+                context.setShadow(offset: .zero, blur: 6.0, color: segment.color.withAlphaComponent(isDarkMode ? 0.5 : 0.3).cgColor)
+                context.setStrokeColor(segment.color.cgColor)
+                context.addArc(center: centerPoint, radius: radius, startAngle: previousAngle, endAngle: currentAngle, clockwise: false)
+                context.strokePath()
+                context.restoreGState()
+            }
+
             context.setStrokeColor(segment.color.cgColor)
             context.addArc(center: centerPoint, radius: radius, startAngle: previousAngle, endAngle: currentAngle, clockwise: false)
             context.strokePath()
-            
+
             previousAngle = currentAngle
+        }
+
+        if !filled {
+            context.saveGState()
+            context.setBlendMode(.screen)
+            context.setLineWidth(2)
+            context.setLineCap(.round)
+            context.setStrokeColor(NSColor.white.withAlphaComponent(isDarkMode ? 0.12 : 0.2).cgColor)
+            context.addArc(center: centerPoint, radius: radius + arcWidth * 0.25, startAngle: 0, endAngle: fullCircle, clockwise: false)
+            context.strokePath()
+            context.restoreGState()
         }
         
         if let value = value, drawValue {
@@ -675,41 +736,50 @@ public class HalfCircleGraphView: NSView {
             color = self.color
         }
         
-        let arcWidth: CGFloat = 7.0
+        let arcWidth: CGFloat = 10.0
         let radius = (min(self.frame.width, self.frame.height) - arcWidth) / 2
         let centerPoint = CGPoint(x: self.frame.width/2, y: self.frame.height/2)
-        
+
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         context.setShouldAntialias(true)
-        
+
         context.setLineWidth(arcWidth)
         context.setLineCap(.round)
-        
+
         var segments: [circle_segment] = [
             circle_segment(value: value, color: color)
         ]
         if value < 1 {
             segments.append(circle_segment(value: Double(1-value), color: NSColor.lightGray.withAlphaComponent(0.5)))
         }
-        
+
         let startAngle: CGFloat = -(1/4)*CGFloat.pi
         let endCircle: CGFloat = (7/4)*CGFloat.pi - (1/4)*CGFloat.pi
         var previousAngle = startAngle
-        
+
         context.saveGState()
         context.translateBy(x: self.frame.width, y: 0)
         context.scaleBy(x: -1, y: 1)
-        
-        for segment in segments {
+
+        for (i, segment) in segments.enumerated() {
             let currentAngle: CGFloat = previousAngle + (CGFloat(segment.value) * endCircle)
-            
+
+            if i == 0 && value > 0 {
+                context.saveGState()
+                context.setShadow(offset: .zero, blur: 6.0, color: segment.color.withAlphaComponent(isDarkMode ? 0.5 : 0.3).cgColor)
+                context.setStrokeColor(segment.color.cgColor)
+                context.addArc(center: centerPoint, radius: radius, startAngle: previousAngle, endAngle: currentAngle, clockwise: false)
+                context.strokePath()
+                context.restoreGState()
+            }
+
             context.setStrokeColor(segment.color.cgColor)
             context.addArc(center: centerPoint, radius: radius, startAngle: previousAngle, endAngle: currentAngle, clockwise: false)
             context.strokePath()
-            
+
             previousAngle = currentAngle
         }
-        
+
         context.restoreGState()
         
         if let text = text {
@@ -771,34 +841,44 @@ internal class TachometerGraphView: NSView {
             segments = self.segments
         }
         
-        let arcWidth: CGFloat = filled ? min(self.frame.width, self.frame.height) / 2 : 7
+        let arcWidth: CGFloat = filled ? min(self.frame.width, self.frame.height) / 2 : 10
         let totalAmount = segments.reduce(0) { $0 + $1.value }
+        let inactiveColor = NSColor.lightGray.withAlphaComponent(0.5)
         if totalAmount < 1 {
-            segments.append(circle_segment(value: Double(1-totalAmount), color: NSColor.lightGray.withAlphaComponent(0.5)))
+            segments.append(circle_segment(value: Double(1-totalAmount), color: inactiveColor))
         }
-        
+
         let centerPoint = CGPoint(x: self.frame.width/2, y: self.frame.height/2)
         let radius = (min(self.frame.width, self.frame.height) - arcWidth) / 2
-        
+
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         context.setShouldAntialias(true)
         context.setLineWidth(arcWidth)
         context.setLineCap(.butt)
-        
+
         context.translateBy(x: self.frame.width, y: -4)
         context.scaleBy(x: -1, y: 1)
-        
+
         let startAngle: CGFloat = 0
         let endCircle: CGFloat = CGFloat.pi
         var previousAngle = startAngle
-        
+
         for segment in segments {
             let currentAngle: CGFloat = previousAngle + (CGFloat(segment.value) * endCircle)
-            
+
+            if segment.color != inactiveColor {
+                context.saveGState()
+                context.setShadow(offset: .zero, blur: 6.0, color: segment.color.withAlphaComponent(isDarkMode ? 0.5 : 0.3).cgColor)
+                context.setStrokeColor(segment.color.cgColor)
+                context.addArc(center: centerPoint, radius: radius, startAngle: previousAngle, endAngle: currentAngle, clockwise: false)
+                context.strokePath()
+                context.restoreGState()
+            }
+
             context.setStrokeColor(segment.color.cgColor)
             context.addArc(center: centerPoint, radius: radius, startAngle: previousAngle, endAngle: currentAngle, clockwise: false)
             context.strokePath()
-            
+
             previousAngle = currentAngle
         }
     }
@@ -877,22 +957,41 @@ public class ColumnChartView: NSView {
             let h = value.value*(partitionSize.height-spacing)
             
             if dirtyRect.height < 30 && h != 0 {
-                let block = NSBezierPath(
-                    roundedRect: NSRect(x: x+spacing, y: 1, width: partitionSize.width-(spacing*2), height: h),
-                    xRadius: 1, yRadius: 1
-                )
-                color.setFill()
-                block.fill()
+                let barRect = NSRect(x: x+spacing, y: 1, width: partitionSize.width-(spacing*2), height: h)
+                let cornerRadius: CGFloat = 3
+                let block = NSBezierPath()
+                block.move(to: CGPoint(x: barRect.minX, y: barRect.minY))
+                block.line(to: CGPoint(x: barRect.minX, y: barRect.maxY - cornerRadius))
+                block.curve(to: CGPoint(x: barRect.minX + cornerRadius, y: barRect.maxY),
+                           controlPoint1: CGPoint(x: barRect.minX, y: barRect.maxY),
+                           controlPoint2: CGPoint(x: barRect.minX, y: barRect.maxY))
+                block.line(to: CGPoint(x: barRect.maxX - cornerRadius, y: barRect.maxY))
+                block.curve(to: CGPoint(x: barRect.maxX, y: barRect.maxY - cornerRadius),
+                           controlPoint1: CGPoint(x: barRect.maxX, y: barRect.maxY),
+                           controlPoint2: CGPoint(x: barRect.maxX, y: barRect.maxY))
+                block.line(to: CGPoint(x: barRect.maxX, y: barRect.minY))
                 block.close()
+                let barGradient = NSGradient(starting: color.withAlphaComponent(0.7), ending: color)
+                barGradient?.draw(in: block, angle: 90)
             } else {
+                guard let context = NSGraphicsContext.current?.cgContext else { break }
                 var y: CGFloat = spacing
                 for b in 0..<blocks {
                     let block = NSBezierPath(
                         roundedRect: NSRect(x: x+spacing, y: y, width: blockSize.width, height: blockSize.height),
                         xRadius: 1, yRadius: 1
                     )
-                    (activeBlockNum <= b ? NSColor.controlBackgroundColor.withAlphaComponent(0.4) : color).setFill()
-                    block.fill()
+                    let isActive = activeBlockNum > b
+                    if isActive {
+                        context.saveGState()
+                        context.setShadow(offset: .zero, blur: 2.0, color: color.withAlphaComponent(isDarkMode ? 0.3 : 0.15).cgColor)
+                        color.setFill()
+                        block.fill()
+                        context.restoreGState()
+                    } else {
+                        NSColor.controlBackgroundColor.withAlphaComponent(0.4).setFill()
+                        block.fill()
+                    }
                     block.close()
                     y += blockSize.height + 1
                 }
@@ -953,6 +1052,83 @@ public class ColumnChartView: NSView {
             owner: self, userInfo: nil
         ))
         super.updateTrackingAreas()
+    }
+}
+
+public class StackedBarChartView: NSView {
+    private var segments: [circle_segment] = []
+    private var queue: DispatchQueue = DispatchQueue(label: "eu.exelban.Stats.charts.stackedbar")
+
+    public override init(frame: NSRect) {
+        super.init(frame: frame)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func draw(_ rect: CGRect) {
+        var segments: [circle_segment] = []
+        self.queue.sync {
+            segments = self.segments
+        }
+
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.setShouldAntialias(true)
+
+        let barRect = self.bounds
+        let cornerRadius = barRect.height / 2
+
+        let trackPath = NSBezierPath(roundedRect: barRect, xRadius: cornerRadius, yRadius: cornerRadius)
+        (isDarkMode ? NSColor.white.withAlphaComponent(0.08) : NSColor.black.withAlphaComponent(0.06)).setFill()
+        trackPath.fill()
+
+        let totalValue = segments.reduce(0.0) { $0 + $1.value }
+        guard totalValue > 0 else { return }
+
+        context.saveGState()
+        trackPath.addClip()
+
+        var x: CGFloat = 0
+        for segment in segments {
+            let segWidth = barRect.width * CGFloat(segment.value / totalValue)
+            guard segWidth > 0.5 else { continue }
+            let segRect = NSRect(x: x, y: 0, width: segWidth, height: barRect.height)
+
+            context.saveGState()
+            context.setShadow(offset: .zero, blur: 4.0, color: segment.color.withAlphaComponent(isDarkMode ? 0.5 : 0.25).cgColor)
+            segment.color.setFill()
+            NSBezierPath(rect: segRect).fill()
+            context.restoreGState()
+
+            let lighter = segment.color.blended(withFraction: 0.15, of: .white) ?? segment.color
+            let gradient = NSGradient(colorsAndLocations:
+                (segment.color.withAlphaComponent(0.75), 0.0),
+                (segment.color, 0.5),
+                (lighter, 1.0)
+            )
+            gradient?.draw(in: segRect, angle: 90)
+
+            x += segWidth
+        }
+
+        let highlightRect = NSRect(x: 0, y: barRect.height * 0.5, width: barRect.width, height: barRect.height * 0.5)
+        let highlightGradient = NSGradient(colorsAndLocations:
+            (NSColor.white.withAlphaComponent(0.0), 0.0),
+            (NSColor.white.withAlphaComponent(isDarkMode ? 0.1 : 0.2), 1.0)
+        )
+        highlightGradient?.draw(in: highlightRect, angle: 90)
+
+        context.restoreGState()
+    }
+
+    public func setSegments(_ segments: [circle_segment]) {
+        self.queue.async(flags: .barrier) {
+            self.segments = segments
+        }
+        if self.window?.isVisible ?? false {
+            self.display()
+        }
     }
 }
 
