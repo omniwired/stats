@@ -113,32 +113,48 @@ internal class Popup: PopupWrapper {
 
         self.subviews.forEach({ $0.removeFromSuperview() })
 
-        // Energy chart at the top, like RAM's usage history
-        let energySensors = sorted.filter{ $0.type == .energy && $0.popupState }
-        if !energySensors.isEmpty {
-            self.addArrangedSubview(separatorView(localizedString("Energy history"), width: self.frame.width))
+        // Top chart, like RAM's usage history
+        self.topChart = nil
+        if let chartType = self.topChartType {
+            let matchingSensors = sorted.filter{ $0.type == chartType && $0.popupState }
+            if !matchingSensors.isEmpty {
+                let suffix = matchingSensors.first?.unit ?? "%"
+                self.addArrangedSubview(separatorView(localizedString("\(chartType.rawValue) history"), width: self.frame.width))
 
-            let chartContainer = NSView(frame: NSRect(x: 0, y: 0, width: self.frame.width, height: self.energyChartHeight))
-            chartContainer.wantsLayer = true
-            chartContainer.layer?.backgroundColor = NSColor.lightGray.withAlphaComponent(0.1).cgColor
-            chartContainer.layer?.cornerRadius = 3
+                let chartContainer = NSView(frame: NSRect(x: 0, y: 0, width: self.frame.width, height: self.topChartHeight))
+                chartContainer.wantsLayer = true
+                chartContainer.layer?.backgroundColor = NSColor.lightGray.withAlphaComponent(0.1).cgColor
+                chartContainer.layer?.cornerRadius = 3
 
-            let chart = LineChartView(frame: NSRect(x: 1, y: 0, width: self.frame.width - 2, height: self.energyChartHeight), num: 600, scale: .linear)
-            chart.suffix = "Wh"
-            chart.movingAverageWindows = [
-                MovingAverageConfig(window: 20, color: NSColor(red: 0.39, green: 0.82, blue: 0.98, alpha: 1.0)),
-                MovingAverageConfig(window: 100, color: .systemOrange),
-                MovingAverageConfig(window: 600, color: .systemPink)
-            ]
-            chartContainer.addSubview(chart)
-            self.energyChart = chart
+                let num: Int
+                var maConfigs: [MovingAverageConfig] = []
+                if chartType == .energy {
+                    num = 600
+                    maConfigs = [
+                        MovingAverageConfig(window: 20, color: NSColor(red: 0.39, green: 0.82, blue: 0.98, alpha: 1.0)),
+                        MovingAverageConfig(window: 100, color: .systemOrange),
+                        MovingAverageConfig(window: 600, color: .systemPink)
+                    ]
+                } else if chartType == .power {
+                    num = 120
+                    maConfigs = [MovingAverageConfig(window: 12, color: NSColor.controlAccentColor.blended(withFraction: 0.3, of: .white) ?? .white)]
+                } else {
+                    num = 120
+                }
 
-            chartContainer.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                chartContainer.heightAnchor.constraint(equalToConstant: self.energyChartHeight),
-                chartContainer.widthAnchor.constraint(equalToConstant: self.frame.width)
-            ])
-            self.addArrangedSubview(chartContainer)
+                let chart = LineChartView(frame: NSRect(x: 1, y: 0, width: self.frame.width - 2, height: self.topChartHeight), num: num, scale: .linear)
+                chart.suffix = suffix
+                chart.movingAverageWindows = maConfigs
+                chartContainer.addSubview(chart)
+                self.topChart = chart
+
+                chartContainer.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([
+                    chartContainer.heightAnchor.constraint(equalToConstant: self.topChartHeight),
+                    chartContainer.widthAnchor.constraint(equalToConstant: self.frame.width)
+                ])
+                self.addArrangedSubview(chartContainer)
+            }
         }
 
         let fans = sorted.filter({ $0.type == .fan && $0.popupState })
@@ -205,8 +221,8 @@ internal class Popup: PopupWrapper {
                 if let sensor = self.list[s.key] as? SensorView {
                     sensor.addHistoryPoint(s)
                 }
-                if s.type == .energy {
-                    self.energyChart?.addValue(s.localValue / 100)
+                if let chartType = self.topChartType, s.type == chartType {
+                    self.topChart?.addValue(s.localValue / 100)
                 }
             }
             
@@ -252,6 +268,18 @@ internal class Popup: PopupWrapper {
                 action: #selector(self.toggleFanValue),
                 items: FanValues,
                 selected: self.fanValueState.rawValue
+            )),
+            PreferencesRow(localizedString("Top chart"), component: selectView(
+                action: #selector(self.toggleTopChart),
+                items: [
+                    KeyValue_t(key: "none", value: "None"),
+                    KeyValue_t(key: SensorType.temperature.rawValue, value: SensorType.temperature.rawValue),
+                    KeyValue_t(key: SensorType.voltage.rawValue, value: SensorType.voltage.rawValue),
+                    KeyValue_t(key: SensorType.current.rawValue, value: SensorType.current.rawValue),
+                    KeyValue_t(key: SensorType.power.rawValue, value: SensorType.power.rawValue),
+                    KeyValue_t(key: SensorType.energy.rawValue, value: SensorType.energy.rawValue)
+                ],
+                selected: self.topChartType?.rawValue ?? "none"
             ))
         ]))
 
@@ -266,7 +294,13 @@ internal class Popup: PopupWrapper {
             Store.shared.set(key: "Sensors_popup_fanValue", value: self.fanValueState.rawValue)
         }
     }
-    
+
+    @objc private func toggleTopChart(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        self.topChartType = key == "none" ? nil : SensorType(rawValue: key)
+        self.setup(reload: true)
+    }
+
     // MARK: helpers
     
     private func fansSeparatorView() -> NSView {
